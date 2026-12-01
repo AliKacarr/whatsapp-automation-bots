@@ -239,6 +239,50 @@ let initAuthCreds = null;
 let BufferJSON = null;
 let DisconnectReason = null;
 let fetchLatestWaWebVersion = null;
+let fetchLatestBaileysVersion = null;
+let lastKnownWaWebVersion = null;
+
+// Not: Tarayıcı User-Agent'ı eklemek web.whatsapp.com/sw.js isteğinde 400 döndürüyor; header ekleme.
+const WA_VERSION_FETCH_OPTIONS = { timeout: 15000 };
+
+function parseWaVersionString(value) {
+  const parts = String(value || '').trim().split('.').map(Number);
+  return parts.length === 3 && parts.every(n => Number.isInteger(n) && n >= 0) ? parts : null;
+}
+
+// Baileys'in fetch* yardımcıları hata durumunda throw ETMEZ; sessizce paketle gelen
+// (zamanla eskiyen) sürümü döndürür. Eski sürüm WhatsApp tarafından 405 ile reddedilir
+// ve QR hiç üretilmez. Bu yüzden isLatest bayrağını kontrol edip sırayla yedeklere düşüyoruz.
+async function resolveWaWebVersion() {
+  const override = parseWaVersionString(process.env.WA_WEB_VERSION);
+  if (override) {
+    console.log(`ℹ️ WhatsApp Web sürümü (WA_WEB_VERSION): ${override.join('.')}`);
+    return override;
+  }
+
+  const sources = [
+    ['web.whatsapp.com', fetchLatestWaWebVersion],
+    ['Baileys GitHub', fetchLatestBaileysVersion]
+  ];
+  for (const [label, fn] of sources) {
+    if (typeof fn !== 'function') continue;
+    const result = await fn(WA_VERSION_FETCH_OPTIONS).catch(error => ({ isLatest: false, error }));
+    if (result?.isLatest && Array.isArray(result.version)) {
+      lastKnownWaWebVersion = result.version;
+      console.log(`ℹ️ WhatsApp Web sürümü (${label}): ${result.version.join('.')}`);
+      return result.version;
+    }
+    const reason = result?.error?.message || result?.error?.code || 'bilinmeyen hata';
+    console.warn(`⚠️ WhatsApp Web sürümü ${label} üzerinden alınamadı: ${reason}`);
+  }
+
+  if (lastKnownWaWebVersion) {
+    console.warn(`⚠️ Son bilinen WhatsApp Web sürümü kullanılıyor: ${lastKnownWaWebVersion.join('.')}`);
+    return lastKnownWaWebVersion;
+  }
+  console.warn('⚠️ Güncel WhatsApp Web sürümü alınamadı; Baileys varsayılan sürümü kullanılacak (405 hatası alınabilir). Gerekirse WA_WEB_VERSION ortam değişkenini ayarlayın.');
+  return undefined;
+}
 let Browsers = null;
 let getAggregateVotesInPollMessage = null;
 let proto = null;
@@ -255,6 +299,7 @@ async function loadBaileys() {
     BufferJSON = baileys.BufferJSON;
     DisconnectReason = baileys.DisconnectReason;
     fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion;
+    fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
     Browsers = baileys.Browsers;
     getAggregateVotesInPollMessage = baileys.getAggregateVotesInPollMessage;
     proto = baileys.proto;
@@ -1480,10 +1525,10 @@ async function initWhatsAppClient(onlyIfSessionExists = false) {
       saveCreds = fileAuth.saveCreds;
     }
 
-    const { version } = await fetchLatestWaWebVersion().catch(() => ({ version: [2, 3000, 1015901307] }));
+    const version = await resolveWaWebVersion();
 
     sock = makeWASocket({
-      version,
+      ...(version ? { version } : {}),
       auth: authState,
       logger: pino({ level: 'silent' }),
       printQRInTerminal: false,
