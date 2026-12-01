@@ -209,7 +209,7 @@ function createReadingSync({
   async function upsertReadingStatusWithAmount(readingStatuses, userId, dateStr, selectedOptions) {
     const amount = parseAmountFromSelectedOptions(selectedOptions);
     const update = {
-      $set: { userId, date: dateStr, status: 'okudum' }
+      $set: { userId, date: dateStr, status: 'okudum', updatedAt: new Date() }
     };
     if (amount != null) {
       update.$set.amount = amount;
@@ -598,7 +598,7 @@ function createReadingSync({
           await readingStatuses.findOneAndUpdate(
             { userId, date: dateStr },
             {
-              $set: { userId, date: dateStr, status: 'okumadım' },
+              $set: { userId, date: dateStr, status: 'okumadım', updatedAt: new Date() },
               $unset: { amount: 1 }
             },
             { upsert: true, returnDocument: 'after' }
