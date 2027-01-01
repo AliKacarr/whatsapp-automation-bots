@@ -4,6 +4,7 @@
 // _id'si hesabın _id'siyle aynıdır. Üyelikteki name/profileImage/username hesabın kopyasıdır.
 // Kurallar RoTaKip sunucusundaki modules/accounts ile aynı tutulmalıdır
 // (account-username.js, account.models.js, membership.service.js).
+const { randomBytes } = require('crypto');
 const bcrypt = require('bcryptjs');
 const { ObjectId } = require('mongodb');
 
@@ -28,8 +29,21 @@ function usernameKey(value) {
   return value.trim().normalize('NFC').toLowerCase().replace(/\u0307/g, '');
 }
 
+/** Ad bir telefon numarasıysa ("+90 506 039 69 90") ülke kodlu rakamları ("905060396990"), değilse '' döner. */
+function phoneDigitsFromName(source) {
+  // WhatsApp numaraları görünmez yön işaretleriyle (U+202A, U+202C…) gelebilir.
+  const text = String(source || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  if (!/^\+?[\d\s().\-\u2010-\u2013]+$/.test(text)) return '';
+  let digits = text.replace(/\D/g, '').replace(/^00/, '');
+  if (/^05\d{9}$/.test(digits)) digits = `9${digits}`;
+  else if (/^5\d{9}$/.test(digits)) digits = `90${digits}`;
+  return /^\d{10,15}$/.test(digits) ? digits : '';
+}
+
 /** WhatsApp adından RoTaKip kurallarına uyan kullanıcı adı tabanı: "Ahmet Yılmaz" → "ahmet.yilmaz" */
 function suggestUsernameBase(source) {
+  const phoneDigits = phoneDigitsFromName(source);
+  if (phoneDigits) return phoneDigits;
   const raw = usernameKey(String(source || '').split('@')[0])
     .replace(/[çğıöşüâîû]/g, letter => TURKISH_ASCII[letter])
     .normalize('NFKD')
@@ -61,7 +75,7 @@ async function nextAvailableUsername(accounts, users, base) {
 
 /**
  * WhatsApp'tan gelen yeni kişi için hesabı ve aynı _id ile grup üyeliğini açar.
- * İlk şifre telefon numarasıdır; telefon çözülemediyse voterLid.
+ * İlk şifre rastgeledir ve hiçbir yere yazılmaz; kişi girmek istediğinde yönetici yeni şifre belirler.
  *
  * @param {() => Promise<object|null>} findExisting - Her denemeden önce çağrılır; null olmayan
  *   sonuç (ör. aynı kişi bu arada eklenmiş) olduğu gibi döndürülür.
@@ -80,9 +94,8 @@ async function createAccountWithMembership(db, {
   const users = db.collection(`users_${readingGroupId}`);
   const whatsappName = normalizeName(pushName);
   const name = whatsappName || identity;
-  // Ad yoksa telefon/LID kullanıcı adına yazılmaz: aynı değer ilk şifredir.
   const usernameBase = suggestUsernameBase(whatsappName);
-  const passwordHash = await bcrypt.hash(identity, BCRYPT_COST);
+  const passwordHash = await bcrypt.hash(randomBytes(24).toString('base64url'), BCRYPT_COST);
 
   for (let attempt = 1; attempt <= MAX_CREATE_ATTEMPTS; attempt += 1) {
     const existing = await findExisting();

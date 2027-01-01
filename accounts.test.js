@@ -86,6 +86,14 @@ test('kullanıcı adı RoTaKip kurallarına uyar', () => {
   assert.equal(usernameKey(' İsmail '), 'ismail');
 });
 
+test('telefon numarası olan WhatsApp adı boşluksuz rakam olarak kullanıcı adı olur', () => {
+  for (const name of ['+90 506 039 69 90', '\u202a+90\u00a0506\u00a0039\u00a069\u00a090\u202c', '0506 039 69 90', '506 039 69 90', '0090 506 039 69 90', '905060396990']) {
+    assert.equal(suggestUsernameBase(name), '905060396990');
+  }
+  assert.equal(suggestUsernameBase('Ali 1990'), 'ali.1990');
+  assert.equal(suggestUsernameBase('1990'), '1990');
+});
+
 test('yeni oy veren için aynı _id ile hesap ve üyelik açılır', async () => {
   const db = createFakeDb();
   assert.equal((await vote(db, createSync(db))).status, 'synced');
@@ -97,7 +105,11 @@ test('yeni oy veren için aynı _id ile hesap ve üyelik açılır', async () =>
   assert.equal(account.usernameLower, 'ahmet.yilmaz');
   assert.equal(member.username, account.username);
   assert.equal(account.groups[0].groupId, GROUP);
-  assert.ok(await bcrypt.compare(PHONE, account.passwordHash));
+  assert.match(account.passwordHash, /^\$2/);
+  // İlk şifre rastgeledir; bilinen hiçbir değer şifre olamaz.
+  for (const known of [PHONE, LID, account.username, account.name]) {
+    assert.equal(await bcrypt.compare(known, account.passwordHash), false);
+  }
   assert.equal(member.phone, PHONE);
   assert.equal(member.voterLid, LID);
   assert.ok(!('userpassword' in member));
@@ -115,12 +127,12 @@ test('ikinci oy yeni hesap açmaz, başka gruptaki ad çakışmaz', async () => 
   assert.equal(db.rows(`users_${GROUP}`)[0].username, 'ahmet.yilmaz2');
 });
 
-test('ad yoksa telefon kullanıcı adına yazılmaz; telefon yoksa şifre LID olur', async () => {
+test('ad ve telefon yoksa kullanıcı adı okur olur, LID şifre olmaz', async () => {
   const db = createFakeDb();
   await vote(db, createSync(db), { pushName: null, voterPhone: undefined });
   const [account] = db.rows('accounts');
   assert.equal(account.username, 'okur');
-  assert.ok(await bcrypt.compare(LID, account.passwordHash));
+  assert.equal(await bcrypt.compare(LID, account.passwordHash), false);
   assert.equal(db.rows(`users_${GROUP}`)[0].phone, null);
 });
 
