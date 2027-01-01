@@ -9,6 +9,7 @@ const { MongoClient, ObjectId } = require('mongodb');
 const { randomUUID, createHash } = require('crypto');
 const bcrypt = require('bcryptjs');
 const { createReadingSync } = require('./readingSync');
+const { verifyGroupAdmin } = require('./accounts');
 const { normalizeVoterLid, voterLidVariants } = require('./whatsappIdentity');
 let readingSync = null;
 let promotionHandler = () => {};
@@ -1385,7 +1386,7 @@ async function getReadingGroups() {
 }
 
 /**
- * users_<readingGroupId> içinde authority=admin kullanıcısını kullanıcı adı + şifre ile doğrular.
+ * Okuma grubunun aktif yöneticisini RoTaKip hesabının (accounts) şifresiyle doğrular.
  * @returns {Promise<{success:boolean, username?:string, message?:string}>}
  */
 async function verifyReadingGroupAdmin(readingGroupId, username, password) {
@@ -1399,34 +1400,7 @@ async function verifyReadingGroupAdmin(readingGroupId, username, password) {
   if (!uname || !pass) return { success: false, message: 'Yönetici adı ve şifre gerekli.' };
 
   try {
-    const bcrypt = require('bcryptjs');
-    const usersCollName = `users_${gid}`;
-    const admins = await db.collection(usersCollName).find({
-      authority: 'admin',
-      $or: [
-        { username: uname },
-        { username: { $regex: `^${uname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } },
-        { name: uname },
-        { name: { $regex: `^${uname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } }
-      ]
-    }).toArray();
-
-    if (!admins.length) {
-      return { success: false, message: 'Bu grup için yönetici bulunamadı veya bilgiler hatalı.' };
-    }
-
-    for (const admin of admins) {
-      const hash = admin.userpassword || admin.password || '';
-      if (!hash) continue;
-      const ok = await bcrypt.compare(pass, String(hash));
-      if (ok) {
-        return {
-          success: true,
-          username: admin.username || admin.name || uname
-        };
-      }
-    }
-    return { success: false, message: 'Yönetici adı veya şifre hatalı.' };
+    return await verifyGroupAdmin(db, gid, uname, pass);
   } catch (err) {
     console.error('❌ verifyReadingGroupAdmin hatası:', err.message);
     return { success: false, message: 'Yönetici doğrulaması tamamlanamadı.' };

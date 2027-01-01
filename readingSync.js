@@ -1,6 +1,5 @@
 // WhatsApp oylarından okuma durumuna dönüşüm; RoTaKip sunucusundan bağımsızdır.
-const bcrypt = require('bcryptjs');
-const { ObjectId, Int32 } = require('mongodb');
+const { createAccountWithMembership, ensureAccountGroup } = require('./accounts');
 const {
   validateTextVoteSelectedOptions,
   isValidIsoDate
@@ -280,60 +279,21 @@ function createReadingSync({
     return config?.features?.[detectorKey] === true && config.features[featureKey] === true;
   }
 
-  async function usernameExists(usersCollection, username) {
-    const matches = await findLimited(usersCollection, {
-      username: { $regex: `^${escapeRegex(username)}$`, $options: 'i' }
-    }, 1);
-    return matches.length > 0;
-  }
-
-  async function nextAvailableUsername(usersCollection, baseUsername) {
-    const base = String(baseUsername || '').trim();
-    for (let suffix = 1; suffix <= 10000; suffix += 1) {
-      const candidate = suffix === 1 ? base : `${base}-${suffix}`;
-      if (!(await usernameExists(usersCollection, candidate))) return candidate;
-    }
-    throw new Error('Benzersiz otomatik kullanıcı adı üretilemedi.');
-  }
-
-  async function createAutomaticUser(usersCollection, { phone, voterLid, pushName }) {
-    const identity = phone || voterLid;
-    if (!identity) return { user: null, reason: 'missing_identity' };
-
-    const displayName = String(pushName || identity).trim() || identity;
-    const passwordHash = await bcrypt.hash(identity, 12);
-
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const identityMatch = await findUserByPhoneOrVoterLid(usersCollection, phone, voterLid);
-      if (identityMatch.user || identityMatch.reason !== 'user_not_found') return identityMatch;
-
-      const username = await nextAvailableUsername(usersCollection, displayName);
-      const user = {
-        _id: new ObjectId(),
-        name: displayName,
-        profileImage: '/images/default.png',
-        username,
-        userpassword: passwordHash,
-        authority: 'member',
-        visibility: 'aktif',
-        loginStreak: new Int32(0),
-        lastLoginDate: null,
-        lastCongratulatedLeague: 'Bronz',
-        phone: phone || null
-      };
-      if (voterLid) user.voterLid = voterLid;
-
-      try {
-        await usersCollection.insertOne(user);
-        return { user, matchedBy: 'auto_created', created: true };
-      } catch (error) {
-        if (error?.code !== 11000 || attempt === 4) throw error;
+  async function createAutomaticUser(usersCollection, { readingGroupId, phone, voterLid, pushName }) {
+    return createAccountWithMembership(db, {
+      readingGroupId,
+      phone,
+      voterLid,
+      pushName,
+      findExisting: async () => {
+        const match = await findUserByPhoneOrVoterLid(usersCollection, phone, voterLid);
+        return match.user || match.reason !== 'user_not_found' ? match : null;
       }
-    }
-    return { user: null, reason: 'user_create_failed' };
+    });
   }
 
   async function resolveReadingUser(usersCollection, {
+    readingGroupId,
     phone,
     voterLid,
     pushName,
@@ -350,7 +310,7 @@ function createReadingSync({
     }
 
     if (!match.user && autoProvisioning && positiveReading) {
-      match = await createAutomaticUser(usersCollection, { phone, voterLid, pushName });
+      match = await createAutomaticUser(usersCollection, { readingGroupId, phone, voterLid, pushName });
     }
 
     if (match.user && autoProvisioning && positiveReading && match.user.visibility !== 'aktif') {
@@ -358,6 +318,7 @@ function createReadingSync({
         { _id: match.user._id },
         { $set: { visibility: 'aktif' } }
       );
+      await ensureAccountGroup(db, match.user._id, readingGroupId);
       match.user.visibility = 'aktif';
       match.activated = true;
     }
@@ -445,6 +406,7 @@ function createReadingSync({
       // Doğrudan ilgili gruptan işlem yap
       const { users, readingStatuses } = getGroupCollections(targetGroupId);
       const userMatch = await resolveReadingUser(users, {
+        readingGroupId: targetGroupId,
         phone,
         voterLid,
         pushName: voteDoc.pushName,
@@ -489,6 +451,7 @@ function createReadingSync({
       for (const group of groups) {
         const { users, readingStatuses } = getGroupCollections(group.groupId);
         const userMatch = await resolveReadingUser(users, {
+          readingGroupId: group.groupId,
           phone,
           voterLid,
           pushName: voteDoc.pushName,
@@ -561,6 +524,7 @@ function createReadingSync({
     async function applyToGroup(groupId, groupName) {
       const { users, readingStatuses } = getGroupCollections(groupId);
       const userMatch = await resolveReadingUser(users, {
+        readingGroupId: groupId,
         phone,
         voterLid,
         pushName,
